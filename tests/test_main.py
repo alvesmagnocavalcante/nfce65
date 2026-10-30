@@ -1,6 +1,8 @@
+import argparse
+import io
 import tempfile
-import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,15 +14,9 @@ from main import (
     DOWNLOAD_URL,
     DownloadError,
     PORTAL_HOST,
-    _confirmar_dialogo_certificado,
-    _clicar_ok_com_mouse,
-    _powershell,
-    _configurar_politica_certificado,
-    Solicitacao,
-    agrupar_solicitacoes,
     calcular_dv,
     carregar_chaves,
-    indexar_certificados,
+    executar,
     validar_chave,
     validar_xml,
 )
@@ -49,19 +45,8 @@ class ChaveTests(unittest.TestCase):
             arquivo = Path(diretorio) / "chaves.csv"
             arquivo.write_text(f"chave\n{valida}\n{valida}\n{invalida}\n", encoding="utf-8")
             notas, erros = carregar_chaves(arquivo)
-        self.assertEqual([valida], [solicitacao.nota.chave for solicitacao in notas])
+        self.assertEqual([valida], [nota.chave for nota in notas])
         self.assertEqual(1, len(erros))
-
-    def test_le_cnpj_do_certificado_na_mesma_linha(self):
-        chave = montar_chave("12345678000190")
-        with tempfile.TemporaryDirectory() as diretorio:
-            arquivo = Path(diretorio) / "chaves.csv"
-            arquivo.write_text(
-                f"chave;cnpj_certificado\n{chave};98765432000110\n", encoding="utf-8"
-            )
-            solicitacoes, erros = carregar_chaves(arquivo)
-        self.assertFalse(erros)
-        self.assertEqual("98765432000110", solicitacoes[0].certificado_cnpj)
 
     def test_carrega_coluna_chave_fiscal_de_todas_as_abas_xlsx(self):
         chave_a = montar_chave("12345678000190")
@@ -77,168 +62,51 @@ class ChaveTests(unittest.TestCase):
             segunda.append(["Tipo", "Chave Fiscal", "Status"])
             segunda.append(["Cupom (NFC-e)", chave_b, "Ausente"])
             workbook.save(arquivo)
-            solicitacoes, erros = carregar_chaves(arquivo)
+            notas, erros = carregar_chaves(arquivo)
         self.assertFalse(erros)
-        self.assertEqual([chave_a, chave_b], [s.nota.chave for s in solicitacoes])
+        self.assertEqual([chave_a, chave_b], [nota.chave for nota in notas])
 
 
-class CertificadoTests(unittest.TestCase):
-    @patch("main._clicar_ok_com_mouse")
-    @patch("main._ativar_janela_certificado")
-    def test_dialogo_xaml_sem_controles_acessiveis(self, ativar, clicar):
-        janela = MagicMock(handle=123)
-        janela.window_text.return_value = "Segurança do Windows"
-        janela.class_name.return_value = "Credential Dialog Xaml Host"
-        janela.descendants.return_value = []
-        janela.wait_not.return_value = True
-        desktop = MagicMock()
-        desktop.windows.return_value = [janela]
-        self.assertTrue(_confirmar_dialogo_certificado(
-            "", threading.Event(), 1, desktop_factory=lambda: desktop
-        ))
-        ativar.assert_called_once_with(janela)
-        clicar.assert_called_once_with(janela)
-
-    def test_mouse_clica_no_centro_do_botao_somente_com_foco(self):
-        janela = MagicMock(handle=100)
-        botao = MagicMock()
-        botao.rectangle.return_value = MagicMock(left=200, right=400, top=500, bottom=550)
-        with (
-            patch("win32gui.GetForegroundWindow", return_value=100) as foco,
-            patch("win32gui.WindowFromPoint", return_value=101),
-            patch("win32gui.GetAncestor", return_value=100),
-            patch("main._mover_mouse_certificado") as mover,
-            patch("pyautogui.click") as mouse,
-            patch("main.time.sleep"),
-        ):
-            _clicar_ok_com_mouse(janela, botao)
-            mover.assert_called_once_with((300, 525))
-            mouse.assert_called_once_with()
-            mouse.reset_mock()
-            foco.return_value = 999
-            with self.assertRaisesRegex(RuntimeError, "primeiro plano"):
-                _clicar_ok_com_mouse(janela, botao)
-            mouse.assert_not_called()
-
-    def test_nao_confirma_janela_apenas_pelo_titulo(self):
-        teclas = []
-
-        class Janela:
-            def window_text(self):
-                return "Segurança do Windows"
-
-            def descendants(self):
-                return []
-
-            def set_focus(self):
-                pass
-
-            def type_keys(self, valor):
-                teclas.append(valor)
-
-        class DesktopFalso:
-            def windows(self, visible_only):
-                return [Janela()]
-
-        confirmou = _confirmar_dialogo_certificado(
-            "EMPRESA TESTE",
-            threading.Event(),
-            timeout=1,
-            desktop_factory=DesktopFalso,
+class ExecutarTests(unittest.TestCase):
+    def _args(self, diretorio: Path, chaves: list[str]) -> argparse.Namespace:
+        arquivo = diretorio / "chaves.txt"
+        arquivo.write_text("\n".join(chaves), encoding="utf-8")
+        return argparse.Namespace(
+            chaves=arquivo,
+            saida=diretorio / "xml",
+            intervalo=15.0,
+            timeout=10.0,
+            tentativas=1,
+            sobrescrever=False,
+            reiniciar_navegador=False,
         )
-        self.assertFalse(confirmou)
-        self.assertEqual([], teclas)
 
-    @patch("main._clicar_ok_com_mouse")
-    @patch("main._ativar_janela_certificado")
-    def test_confirma_somente_dialogo_do_portal_e_certificado_esperado(self, ativar, clicar):
-        cliques = []
+    def _executar(self, args: argparse.Namespace) -> tuple[int, str]:
+        saida = io.StringIO()
+        with redirect_stdout(saida), redirect_stderr(io.StringIO()):
+            codigo = executar(args)
+        return codigo, saida.getvalue()
 
-        class Info:
-            control_type = "ListItem"
-
-        class Controle:
-            element_info = Info()
-
-            def __init__(self, texto):
-                self.texto = texto
-
-            def window_text(self):
-                return self.texto
-
-            def parent(self):
-                return self
-
-            def click_input(self):
-                cliques.append(self.texto)
-
-        class Botao(Controle):
-            def exists(self, timeout):
-                return True
-
-            def is_enabled(self):
-                return True
-
-        class Janela:
-            certificado = Controle("EMPRESA TESTE:12345678000190")
-            servidor = Controle(PORTAL_HOST)
-            botao = Botao("OK")
-
-            def window_text(self):
-                return "Segurança do Windows"
-
-            def descendants(self):
-                return [self.servidor, self.certificado]
-
-            def child_window(self, title, control_type):
-                return self.botao
-
-            def set_focus(self):
-                pass
-
-            def type_keys(self, valor, pause):
-                cliques.append(valor)
-
-            def wait_not(self, estado, timeout):
-                return True
-
-        class DesktopFalso:
-            def windows(self, visible_only):
-                return [Janela()]
-
-        confirmou = _confirmar_dialogo_certificado(
-            "EMPRESA TESTE:12345678000190",
-            threading.Event(),
-            timeout=1,
-            desktop_factory=DesktopFalso,
-        )
-        self.assertTrue(confirmou)
-        ativar.assert_called_once()
-        clicar.assert_called_once()
-        self.assertEqual(["EMPRESA TESTE:12345678000190"], cliques)
-
-    @patch("main.PoliticaCertificadoNavegador", side_effect=PermissionError(5, "negado"))
-    def test_politica_bloqueada_permite_selecao_manual(self, _politica):
-        politica, aviso = _configurar_politica_certificado("chrome", "EMPRESA")
-        self.assertIsNone(politica)
-        self.assertIn("manualmente", aviso)
-
-    def test_powershell_recebe_argumento_sem_executa_lo(self):
-        resultado = _powershell("Write-Output ('valor=' + $args[0])", "ABC123")
-        self.assertEqual("valor=ABC123", resultado)
-
-    def test_indexa_pelo_cnpj_no_nome(self):
+    @patch("main.ClienteSvrs", side_effect=DownloadError("navegador ausente"))
+    def test_falha_ao_abrir_navegador_conta_cada_chave_uma_vez(self, _cliente):
+        chaves = [montar_chave("12345678000190"), montar_chave("98765432000110")]
         with tempfile.TemporaryDirectory() as diretorio:
-            raiz = Path(diretorio)
-            certificado = raiz / "EMPRESA_12345678000190.pfx"
-            certificado.touch()
-            self.assertEqual(certificado, indexar_certificados(raiz)["12345678000190"])
+            codigo, saida = self._executar(self._args(Path(diretorio), chaves))
+        self.assertEqual(1, codigo)
+        self.assertIn("Resumo: 0 concluída(s), 2 falha(s).", saida)
 
-    def test_agrupa_pelo_cnpj_emitente_quando_certificado_corresponde(self):
-        nota = validar_chave(montar_chave("12345678000190"))
-        certificados = {"12345678000190": Path("empresa.pfx")}
-        agrupadas = agrupar_solicitacoes([Solicitacao(nota, None)], certificados)
-        self.assertEqual([nota], agrupadas["12345678000190"])
+    @patch("main.time.sleep")
+    @patch("main.ClienteSvrs")
+    def test_espera_somente_entre_consultas(self, cliente_cls, sleep):
+        chaves = [montar_chave("12345678000190"), montar_chave("98765432000110")]
+        cliente_cls.return_value.avisos = []
+        cliente_cls.return_value.baixar.return_value = b"<NFe />"
+        with tempfile.TemporaryDirectory() as diretorio:
+            codigo, saida = self._executar(self._args(Path(diretorio), chaves))
+        self.assertEqual(0, codigo)
+        self.assertIn("Resumo: 2 concluída(s), 0 falha(s).", saida)
+        sleep.assert_called_once_with(15.0)
+        cliente_cls.return_value.close.assert_called_once_with()
 
 
 class XmlTests(unittest.TestCase):
@@ -300,8 +168,7 @@ class XmlTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "diferente"):
             validar_xml(xml, solicitada)
 
-    @patch("main._confirmar_dialogo_certificado", return_value=False)
-    def test_cliente_controla_pagina_e_valida_download(self, _confirmador):
+    def test_cliente_controla_pagina_e_valida_download(self):
         chave = montar_chave("12345678000190")
         xml = (
             '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe">'
@@ -361,11 +228,9 @@ class XmlTests(unittest.TestCase):
             cliente = object.__new__(ClienteSvrs)
             cliente.timeout = 10
             cliente.tentativas = 1
-            cliente._common_name = "EMPRESA"
             cliente.avisos = []
             cliente.page = PaginaFalsa()
             self.assertEqual(xml, cliente.baixar(validar_chave(chave)))
-            _confirmador.assert_not_called()
 
         self.assertIn(("input", "chave", chave, True), eventos)
         self.assertIn(("click", "consultar"), eventos)

@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const state = { jobId: null, timer: null };
+const state = { jobId: null, timer: null, executando: false };
 
 const planilha = $("planilha");
 const analisar = $("analisar");
@@ -17,7 +17,7 @@ function toast(message, success = false) {
 function atualizarArquivos() {
   const selecionado = planilha.files[0];
   $("planilhaNome").textContent = selecionado ? selecionado.name : "Nenhum arquivo selecionado";
-  analisar.disabled = !selecionado;
+  analisar.disabled = !selecionado || state.executando;
   $("analiseStatus").textContent = selecionado
     ? "Planilha pronta para análise."
     : "Selecione a planilha para começar.";
@@ -40,6 +40,7 @@ analisar.addEventListener("click", async () => {
 
   try {
     const data = await respostaJson(await fetch("/api/analisar", { method: "POST", body: form }));
+    descartarJobAnterior();
     state.jobId = data.id;
     $("processamento").classList.remove("hidden");
     $("total").textContent = data.total;
@@ -53,7 +54,7 @@ analisar.addEventListener("click", async () => {
     $("analiseStatus").textContent = "Falha na análise da planilha.";
     toast(error.message);
   } finally {
-    analisar.disabled = false;
+    analisar.disabled = state.executando;
   }
 });
 
@@ -66,8 +67,7 @@ iniciar.addEventListener("click", async () => {
     await respostaJson(await fetch(`/api/jobs/${state.jobId}/iniciar`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     }));
-    iniciar.disabled = true;
-    cancelar.disabled = false;
+    definirExecucao(true);
     $("baixarZip").classList.add("hidden");
     $("logs").innerHTML = '<li class="info">Processamento iniciado.</li>';
     consultar();
@@ -79,17 +79,30 @@ cancelar.addEventListener("click", async () => {
   await fetch(`/api/jobs/${state.jobId}/cancelar`, { method: "POST" });
 });
 
+function definirExecucao(executando) {
+  state.executando = executando;
+  iniciar.disabled = executando;
+  cancelar.disabled = !executando;
+  analisar.disabled = executando || !planilha.files[0];
+}
+
+function descartarJobAnterior() {
+  if (!state.jobId) return;
+  // Libera os arquivos temporários do job anterior no servidor.
+  fetch(`/api/jobs/${state.jobId}`, { method: "DELETE" }).catch(() => {});
+  $("baixarZip").classList.add("hidden");
+}
+
 async function consultar() {
   try {
     const data = await respostaJson(await fetch(`/api/jobs/${state.jobId}`, { cache: "no-store" }));
     $("concluidas").textContent = data.concluidas;
     $("falhas").textContent = data.falhas;
-    $("progresso").value = data.total ? ((data.concluidas + data.falhas) / data.total) * 100 : 0;
+    $("progresso").value = data.total ? Math.min(100, ((data.concluidas + data.falhas) / data.total) * 100) : 0;
     $("processamentoStatus").textContent = statusTexto(data);
     renderLogs(data.logs);
     if (["completed", "cancelled", "failed"].includes(data.status)) {
-      iniciar.disabled = false;
-      cancelar.disabled = true;
+      definirExecucao(false);
       if (data.download_disponivel) {
         const link = $("baixarZip");
         link.href = `/api/jobs/${state.jobId}/download`;
@@ -100,8 +113,7 @@ async function consultar() {
     state.timer = setTimeout(consultar, 700);
   } catch (error) {
     toast(error.message);
-    iniciar.disabled = false;
-    cancelar.disabled = true;
+    definirExecucao(false);
   }
 }
 
@@ -119,7 +131,7 @@ function statusTexto(data) {
   if (data.status === "running") return data.atual ? `Baixando ${data.atual}` : "Abrindo navegador…";
   if (data.status === "completed") return `Finalizado · ${data.concluidas} concluída(s) · ${data.falhas} erro(s)`;
   if (data.status === "cancelled") return "Cancelado pelo usuário";
-  if (data.status === "failed") return "Falha inesperada";
+  if (data.status === "failed") return `Processamento interrompido · ${data.concluidas} concluída(s) · ${data.falhas} erro(s)`;
   return "Pronto para iniciar";
 }
 

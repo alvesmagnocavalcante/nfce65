@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 import argparse
-import getpass
-import json
 import os
 import re
 import shutil
-import subprocess
 import sys
-import time
-import threading
 import tempfile
+import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,20 +14,12 @@ from typing import Iterable
 from xml.etree import ElementTree
 
 from DrissionPage import Chromium, ChromiumOptions
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.serialization import pkcs12
-from cryptography.x509.oid import NameOID
 from openpyxl import load_workbook
-
-if sys.platform == "win32":
-    import winreg
 
 
 DOWNLOAD_URL = "https://dfe-portal.svrs.rs.gov.br/NFCESSL/DownloadXMLDFe"
 PORTAL_HOST = "dfe-portal.svrs.rs.gov.br"
-CALIBRACAO_MOUSE = Path(__file__).resolve().parent / ".local" / "certificado_mouse.json"
 CHAVE_PATTERN = re.compile(r"(?<!\d)(\d{44})(?!\d)")
-CERTIFICATE_SUFFIXES = {".pfx", ".p12"}
 
 
 class DownloadError(RuntimeError):
@@ -53,22 +41,6 @@ class Nota:
     @property
     def modelo(self) -> str:
         return self.chave[20:22]
-
-
-@dataclass(frozen=True)
-class Solicitacao:
-    nota: Nota
-    certificado_cnpj: str | None
-
-
-@dataclass(frozen=True)
-class InfoCertificado:
-    cnpj: str
-    nome: str
-    origem: str = "arquivo"  # "arquivo" ou "windows"
-    caminho: Path | None = None
-    thumbprint: str | None = None
-    validade: str | None = None
 
 
 def calcular_dv(chave_sem_dv: str) -> int:
@@ -100,35 +72,28 @@ def normalizar_cabecalho(valor: object) -> str:
     )
 
 
-def carregar_chaves_texto(arquivo: Path) -> tuple[list[Solicitacao], list[str]]:
-    linhas = arquivo.read_text(encoding="utf-8-sig").splitlines()
-    if not CHAVE_PATTERN.search("\n".join(linhas)):
+def carregar_chaves_texto(arquivo: Path) -> tuple[list[Nota], list[str]]:
+    chaves = CHAVE_PATTERN.findall(arquivo.read_text(encoding="utf-8-sig"))
+    if not chaves:
         raise ValueError(f"nenhuma chave de 44 dígitos encontrada em {arquivo}")
 
-    solicitacoes: list[Solicitacao] = []
+    notas: list[Nota] = []
     erros: list[str] = []
     vistas: set[str] = set()
-    for linha in linhas:
-        for chave in CHAVE_PATTERN.findall(linha):
-            if chave in vistas:
-                continue
-            vistas.add(chave)
-            restante = linha.replace(chave, " ")
-            cnpjs = re.findall(r"(?<!\d)\d{14}(?!\d)", restante)
-            if len(set(cnpjs)) > 1:
-                erros.append(f"{chave}: mais de um CNPJ de certificado informado na linha")
-                continue
-            try:
-                nota = validar_chave(chave)
-                solicitacoes.append(Solicitacao(nota, cnpjs[0] if cnpjs else None))
-            except ValueError as exc:
-                erros.append(f"{chave}: {exc}")
-    return solicitacoes, erros
+    for chave in chaves:
+        if chave in vistas:
+            continue
+        vistas.add(chave)
+        try:
+            notas.append(validar_chave(chave))
+        except ValueError as exc:
+            erros.append(f"{chave}: {exc}")
+    return notas, erros
 
 
-def carregar_chaves_xlsx(arquivo: Path) -> tuple[list[Solicitacao], list[str]]:
+def carregar_chaves_xlsx(arquivo: Path) -> tuple[list[Nota], list[str]]:
     workbook = load_workbook(arquivo, read_only=True, data_only=True)
-    solicitacoes: list[Solicitacao] = []
+    notas: list[Nota] = []
     erros: list[str] = []
     vistas: set[str] = set()
     abas_com_chave = 0
@@ -147,14 +112,6 @@ def carregar_chaves_xlsx(arquivo: Path) -> tuple[list[Solicitacao], list[str]]:
                 continue
             abas_com_chave += 1
 
-            indice_cnpj = next(
-                (
-                    indice
-                    for indice, cabecalho in enumerate(normalizados)
-                    if cabecalho in {"cnpj certificado", "cnpj do certificado"}
-                ),
-                None,
-            )
             for numero_linha, valores in enumerate(linhas, start=2):
                 valor_chave = valores[indice_chave] if indice_chave < len(valores) else None
                 if valor_chave is None or str(valor_chave).strip() == "":
@@ -163,20 +120,8 @@ def carregar_chaves_xlsx(arquivo: Path) -> tuple[list[Solicitacao], list[str]]:
                 if chave in vistas:
                     continue
                 vistas.add(chave)
-
-                cnpj: str | None = None
-                if indice_cnpj is not None and indice_cnpj < len(valores):
-                    valor_cnpj = valores[indice_cnpj]
-                    if valor_cnpj is not None:
-                        digitos = re.sub(r"\D", "", str(valor_cnpj))
-                        cnpj = digitos or None
-                        if cnpj is not None and len(cnpj) != 14:
-                            erros.append(
-                                f"{sheet.title}!linha {numero_linha}: CNPJ do certificado inválido"
-                            )
-                            continue
                 try:
-                    solicitacoes.append(Solicitacao(validar_chave(chave), cnpj))
+                    notas.append(validar_chave(chave))
                 except ValueError as exc:
                     erros.append(f"{sheet.title}!linha {numero_linha}: {valor_chave}: {exc}")
     finally:
@@ -184,108 +129,15 @@ def carregar_chaves_xlsx(arquivo: Path) -> tuple[list[Solicitacao], list[str]]:
 
     if abas_com_chave == 0:
         raise ValueError("nenhuma aba possui a coluna 'Chave fiscal' no cabeçalho da primeira linha")
-    if not solicitacoes and not erros:
+    if not notas and not erros:
         raise ValueError("nenhuma chave encontrada na coluna 'Chave fiscal'")
-    return solicitacoes, erros
+    return notas, erros
 
 
-def carregar_chaves(arquivo: Path) -> tuple[list[Solicitacao], list[str]]:
+def carregar_chaves(arquivo: Path) -> tuple[list[Nota], list[str]]:
     if arquivo.suffix.lower() == ".xlsx":
         return carregar_chaves_xlsx(arquivo)
     return carregar_chaves_texto(arquivo)
-
-
-def indexar_certificados(diretorio: Path) -> dict[str, Path]:
-    encontrados: dict[str, Path] = {}
-    conflitos: dict[str, list[Path]] = {}
-
-    for caminho in sorted(diretorio.iterdir()):
-        if not caminho.is_file() or caminho.suffix.lower() not in CERTIFICATE_SUFFIXES:
-            continue
-        cnpjs = re.findall(r"(?<!\d)\d{14}(?!\d)", caminho.stem)
-        for cnpj in cnpjs:
-            if cnpj in encontrados:
-                conflitos.setdefault(cnpj, [encontrados[cnpj]]).append(caminho)
-            else:
-                encontrados[cnpj] = caminho
-
-    if conflitos:
-        detalhes = "; ".join(
-            f"{cnpj}: {', '.join(str(p.name) for p in caminhos)}"
-            for cnpj, caminhos in conflitos.items()
-        )
-        raise ValueError(f"mais de um certificado para o mesmo CNPJ: {detalhes}")
-    if not encontrados:
-        raise ValueError(
-            "nenhum .pfx/.p12 encontrado; mantenha os 14 dígitos do CNPJ no nome do arquivo"
-        )
-    return encontrados
-
-
-def listar_certificados_windows() -> dict[str, InfoCertificado]:
-    certificados: dict[str, InfoCertificado] = {}
-    if sys.platform != "win32":
-        return certificados
-    import ssl
-    if not hasattr(ssl, "enum_certificates"):
-        return certificados
-
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.x509.oid import NameOID
-
-    try:
-        itens = ssl.enum_certificates("MY")
-    except Exception:
-        return certificados
-
-    for cert_der, _, _ in itens:
-        try:
-            cert = x509.load_der_x509_certificate(cert_der)
-            cn_attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
-            common_name = cn_attrs[0].value if cn_attrs else ""
-            cnpjs = re.findall(r"(?<!\d)\d{14}(?!\d)", common_name)
-            if not cnpjs:
-                cnpjs = re.findall(r"(?<!\d)\d{14}(?!\d)", cert.subject.rfc4514_string())
-            thumbprint = cert.fingerprint(hashes.SHA1()).hex().upper()
-            try:
-                validade = cert.not_valid_after_utc.strftime("%d/%m/%Y")
-            except Exception:
-                validade = None
-            for cnpj in cnpjs:
-                if cnpj not in certificados:
-                    certificados[cnpj] = InfoCertificado(
-                        cnpj=cnpj,
-                        nome=common_name or cnpj,
-                        origem="windows",
-                        thumbprint=thumbprint,
-                        validade=validade,
-                    )
-        except Exception:
-            continue
-    return certificados
-
-
-def resolver_certificados(
-    diretorio: Path | None = None,
-    usar_windows: bool = True,
-) -> dict[str, InfoCertificado]:
-    resultado: dict[str, InfoCertificado] = {}
-    if usar_windows:
-        resultado.update(listar_certificados_windows())
-    if diretorio is not None and diretorio.is_dir():
-        try:
-            arquivos = indexar_certificados(diretorio)
-            for cnpj, caminho in arquivos.items():
-                resultado[cnpj] = InfoCertificado(
-                    cnpj=cnpj,
-                    nome=caminho.name,
-                    origem="arquivo",
-                    caminho=caminho,
-                )
-        except ValueError:
-            pass
-    return resultado
 
 
 def validar_xml(conteudo: bytes, chave: str) -> None:
@@ -315,439 +167,42 @@ def validar_xml(conteudo: bytes, chave: str) -> None:
         raise DownloadError("a chave do XML retornado é diferente da chave solicitada")
 
 
-def _carregar_pfx(certificado_pfx: Path, senha: str):
-    try:
-        chave, certificado, cadeia = pkcs12.load_key_and_certificates(
-            certificado_pfx.read_bytes(), senha.encode()
-        )
-    except (ValueError, TypeError) as exc:
-        raise ValueError("senha inválida ou certificado PFX/P12 corrompido") from exc
-    if chave is None or certificado is None:
-        raise ValueError("o arquivo não contém certificado e chave privada")
-    return chave, certificado, cadeia
-
-
-def _powershell(script: str, *argumentos: str, entrada: str | None = None) -> str:
-    ambiente = os.environ.copy()
-    for indice, argumento in enumerate(argumentos):
-        ambiente[f"NFCE_AUTOMACAO_ARG_{indice}"] = argumento
-    carregar_argumentos = (
-        "$args=@(); for($i=0;;$i++){"
-        "$v=[Environment]::GetEnvironmentVariable(('NFCE_AUTOMACAO_ARG_'+$i));"
-        "if($null -eq $v){break}; $args+=$v}; "
-    )
-    script = (
-        "$ErrorActionPreference='Stop'; "
-        "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); "
-        + carregar_argumentos
-        + script
-    )
-    processo = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-        input=entrada,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        capture_output=True,
-        timeout=30,
-        check=False,
-        env=ambiente,
-    )
-    if processo.returncode != 0:
-        detalhe = (processo.stderr or processo.stdout).strip()
-        raise DownloadError(f"falha ao acessar certificados do Windows: {detalhe[:500]}")
-    return processo.stdout.strip()
-
-
-class CertificadoTemporarioWindows:
-    def __init__(self, arquivo: Path, senha: str):
-        if sys.platform != "win32":
-            raise DownloadError("a automação com certificado no navegador requer Windows")
-        if "\n" in senha or "\r" in senha:
-            raise ValueError("a senha do certificado contém caractere inválido")
-
-        _, certificado, _ = _carregar_pfx(arquivo, senha)
-        self.thumbprint = certificado.fingerprint(hashes.SHA1()).hex().upper()
-        atributos_cn = certificado.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
-        self.common_name = atributos_cn[0].value if atributos_cn else ""
-        self._importado = False
-
-        estado = _powershell(
-            "$c=Get-Item -LiteralPath ('Cert:\\CurrentUser\\My\\'+$args[0]) "
-            "-ErrorAction SilentlyContinue; "
-            "if(!$c){'ausente'}elseif($c.HasPrivateKey){'com-chave'}else{'sem-chave'}",
-            self.thumbprint,
-        )
-        if estado == "sem-chave":
-            raise DownloadError(
-                "o certificado já existe no Windows, mas está sem a chave privada"
-            )
-        if estado == "ausente":
-            saida = _powershell(
-                "$p=[Console]::In.ReadLine()|ConvertTo-SecureString -AsPlainText -Force; "
-                "$c=Import-PfxCertificate -FilePath $args[0] "
-                "-CertStoreLocation Cert:\\CurrentUser\\My -Password $p; $c.Thumbprint",
-                str(arquivo.resolve()),
-                entrada=senha + "\n",
-            )
-            if self.thumbprint not in saida.replace(" ", "").upper():
-                _powershell(
-                    "Remove-Item -LiteralPath ('Cert:\\CurrentUser\\My\\'+$args[0]) "
-                    "-Force -ErrorAction SilentlyContinue",
-                    self.thumbprint,
-                )
-                raise DownloadError("o Windows não confirmou a importação do certificado")
-            self._importado = True
-
-    def close(self) -> None:
-        if self._importado:
-            _powershell(
-                "Remove-Item -LiteralPath ('Cert:\\CurrentUser\\My\\'+$args[0]) "
-                "-Force -ErrorAction SilentlyContinue",
-                self.thumbprint,
-            )
-            self._importado = False
-
-
-def _localizar_navegador() -> tuple[Path, str]:
-    candidatos: list[tuple[Path, str]] = []
-    for variavel, relativo, tipo in (
-        ("PROGRAMFILES", "Google/Chrome/Application/chrome.exe", "chrome"),
-        ("PROGRAMFILES(X86)", "Google/Chrome/Application/chrome.exe", "chrome"),
-        ("LOCALAPPDATA", "Google/Chrome/Application/chrome.exe", "chrome"),
-        ("PROGRAMFILES", "Microsoft/Edge/Application/msedge.exe", "edge"),
-        ("PROGRAMFILES(X86)", "Microsoft/Edge/Application/msedge.exe", "edge"),
+def _localizar_navegador() -> Path:
+    candidatos: list[Path] = []
+    for variavel, relativo in (
+        ("PROGRAMFILES", "Google/Chrome/Application/chrome.exe"),
+        ("PROGRAMFILES(X86)", "Google/Chrome/Application/chrome.exe"),
+        ("LOCALAPPDATA", "Google/Chrome/Application/chrome.exe"),
+        ("PROGRAMFILES", "Microsoft/Edge/Application/msedge.exe"),
+        ("PROGRAMFILES(X86)", "Microsoft/Edge/Application/msedge.exe"),
     ):
         base = os.environ.get(variavel)
         if base:
-            candidatos.append((Path(base) / relativo, tipo))
-    for executavel, tipo in (("chrome.exe", "chrome"), ("msedge.exe", "edge")):
+            candidatos.append(Path(base) / relativo)
+    for executavel in ("chrome.exe", "msedge.exe"):
         localizado = shutil.which(executavel)
         if localizado:
-            candidatos.append((Path(localizado), tipo))
-    for caminho, tipo in candidatos:
+            candidatos.append(Path(localizado))
+    for caminho in candidatos:
         if caminho.is_file():
-            return caminho, tipo
+            return caminho
     raise DownloadError("Google Chrome ou Microsoft Edge não encontrado")
 
 
-class PoliticaCertificadoNavegador:
-    NOME_VALOR = "9999"
-
-    def __init__(self, navegador: str, common_name: str):
-        fornecedor = "Google\\Chrome" if navegador == "chrome" else "Microsoft\\Edge"
-        self.caminho = rf"Software\Policies\{fornecedor}\AutoSelectCertificateForUrls"
-        self._anterior: tuple[object, int] | None = None
-        chave = winreg.CreateKeyEx(
-            winreg.HKEY_CURRENT_USER,
-            self.caminho,
-            access=winreg.KEY_WRITE | winreg.KEY_READ,
-        )
-        try:
-            try:
-                self._anterior = winreg.QueryValueEx(chave, self.NOME_VALOR)
-            except FileNotFoundError:
-                pass
-            filtro = {"pattern": "https://dfe-portal.svrs.rs.gov.br/*", "filter": {}}
-            if common_name:
-                filtro["filter"] = {"SUBJECT": {"CN": common_name}}
-            winreg.SetValueEx(
-                chave, self.NOME_VALOR, 0, winreg.REG_SZ, json.dumps(filtro)
-            )
-        finally:
-            winreg.CloseKey(chave)
-
-    def close(self) -> None:
-        chave = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER, self.caminho, access=winreg.KEY_WRITE
-        )
-        try:
-            if self._anterior is None:
-                try:
-                    winreg.DeleteValue(chave, self.NOME_VALOR)
-                except FileNotFoundError:
-                    pass
-            else:
-                valor, tipo = self._anterior
-                winreg.SetValueEx(chave, self.NOME_VALOR, 0, tipo, valor)
-        finally:
-            winreg.CloseKey(chave)
-
-
-def _configurar_politica_certificado(
-    navegador: str, common_name: str
-) -> tuple[PoliticaCertificadoNavegador | None, str | None]:
-    try:
-        return PoliticaCertificadoNavegador(navegador, common_name), None
-    except PermissionError:
-        return (
-            None,
-            "O Windows bloqueou a seleção automática do certificado. "
-            "Selecione o certificado manualmente quando o navegador solicitar.",
-        )
-
-
-def _ativar_janela_certificado(janela) -> None:
-    import pyautogui
-    import win32api
-    import win32con
-    import win32gui
-    import win32process
-
-    hwnd = janela.handle
-    if win32gui.GetForegroundWindow() == hwnd:
-        return
-    try:
-        janela.set_focus()
-    except Exception:
-        pass
-    if win32gui.GetForegroundWindow() == hwnd:
-        return
-    retangulo = janela.rectangle()
-    titulo = ((retangulo.left + retangulo.right) // 2, retangulo.top + 20)
-    alvo = win32gui.WindowFromPoint(titulo)
-    if win32gui.GetAncestor(alvo, win32con.GA_ROOT) == hwnd:
-        _mover_mouse_certificado(titulo)
-        pyautogui.click()
-        time.sleep(0.15)
-        if win32gui.GetForegroundWindow() == hwnd:
-            return
-    atual = win32api.GetCurrentThreadId()
-    frente = win32gui.GetForegroundWindow()
-    threads = {
-        win32process.GetWindowThreadProcessId(hwnd)[0],
-        win32process.GetWindowThreadProcessId(frente)[0] if frente else atual,
-    } - {atual}
-    conectadas = []
-    try:
-        for thread_id in threads:
-            win32process.AttachThreadInput(atual, thread_id, True)
-            conectadas.append(thread_id)
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        win32gui.BringWindowToTop(hwnd)
-        win32gui.SetForegroundWindow(hwnd)
-        win32gui.SetFocus(hwnd)
-        if win32gui.GetForegroundWindow() != hwnd:
-            raise RuntimeError("o Windows não permitiu ativar a janela do certificado")
-    finally:
-        for thread_id in reversed(conectadas):
-            win32process.AttachThreadInput(atual, thread_id, False)
-
-
-def _mover_mouse_certificado(ponto: tuple[int, int]) -> None:
-    import pyautogui
-
-    pyautogui.moveTo(*ponto, duration=0.25)
-    posicao = pyautogui.position()
-    if abs(posicao.x - ponto[0]) > 2 or abs(posicao.y - ponto[1]) > 2:
-        raise RuntimeError(
-            "o cursor não chegou ao destino: "
-            f"solicitado=({ponto[0]}, {ponto[1]}), atual=({posicao.x}, {posicao.y}). "
-            "Execute diagnostico_certificado.py no mesmo terminal do servidor "
-            "para verificar o desktop de entrada e as permissões"
-        )
-
-
-def _clicar_ok_com_mouse(janela, botao=None) -> None:
-    import pyautogui
-    import win32con
-    import win32gui
-
-    if win32gui.GetForegroundWindow() != janela.handle:
-        raise RuntimeError("a janela do certificado não está em primeiro plano")
-    if botao is not None:
-        retangulo = botao.rectangle()
-        ponto = (
-            (retangulo.left + retangulo.right) // 2,
-            (retangulo.top + retangulo.bottom) // 2,
-        )
-    else:
-        if normalizar_cabecalho(janela.window_text()) not in {
-            "seguranca do windows", "windows security"
-        }:
-            raise RuntimeError("layout da janela de certificado não reconhecido")
-        retangulo = janela.rectangle()
-        x_relativo, y_relativo = 0.275, 0.885
-        if CALIBRACAO_MOUSE.is_file():
-            dados = json.loads(CALIBRACAO_MOUSE.read_text(encoding="utf-8"))
-            x_relativo = float(dados["x_relativo"])
-            y_relativo = float(dados["y_relativo"])
-            if not 0 < x_relativo < 1 or not 0 < y_relativo < 1:
-                raise RuntimeError("calibração do mouse inválida; capture novamente")
-            if dados["classe"] != janela.class_name():
-                raise RuntimeError("a calibração corresponde a outro tipo de janela")
-        ponto = (
-            retangulo.left + round(retangulo.width() * x_relativo),
-            retangulo.top + round(retangulo.height() * y_relativo),
-        )
-    alvo = win32gui.WindowFromPoint(ponto)
-    if win32gui.GetAncestor(alvo, win32con.GA_ROOT) != janela.handle:
-        raise RuntimeError("outro elemento está cobrindo o botão do certificado")
-    _mover_mouse_certificado(ponto)
-    if win32gui.GetForegroundWindow() != janela.handle:
-        raise RuntimeError("a janela perdeu o foco antes do clique")
-    alvo = win32gui.WindowFromPoint(ponto)
-    if win32gui.GetAncestor(alvo, win32con.GA_ROOT) != janela.handle:
-        raise RuntimeError("outra janela cobriu o botão antes do clique")
-    pyautogui.click()
-
-
-def _confirmar_dialogo_certificado(
-    common_name: str,
-    parar: threading.Event,
-    timeout: float,
-    desktop_factory=None,
-    avisos: list[str] | None = None,
-) -> bool:
-    if sys.platform != "win32":
-        return False
-    import pythoncom
-
-    pythoncom.CoInitialize()
-    try:
-        return _confirmar_dialogo_certificado_interno(
-            common_name, parar, timeout, desktop_factory, avisos
-        )
-    except Exception as exc:
-        if avisos is not None:
-            avisos.append(f"falha no confirmador de certificado: {exc}")
-        return False
-    finally:
-        pythoncom.CoUninitialize()
-
-
-def _confirmar_dialogo_certificado_interno(
-    common_name: str,
-    parar: threading.Event,
-    timeout: float,
-    desktop_factory=None,
-    avisos: list[str] | None = None,
-) -> bool:
-    if sys.platform != "win32":
-        return False
-    if desktop_factory is None:
-        from pywinauto import Desktop
-
-        desktop_factories = (
-            lambda: Desktop(backend="uia"),
-            lambda: Desktop(backend="win32"),
-        )
-    else:
-        desktop_factories = (desktop_factory,)
-
-    limite = time.monotonic() + timeout
-    while not parar.is_set() and time.monotonic() < limite:
-        janelas = []
-        for criar_desktop in desktop_factories:
-            try:
-                janelas.extend(criar_desktop().windows(visible_only=True))
-            except Exception:
-                continue
-
-        for janela in janelas:
-            try:
-                controles = janela.descendants()
-                textos = [janela.window_text(), *(c.window_text() for c in controles)]
-                texto_completo = " ".join(textos)
-                portal_correto = PORTAL_HOST.casefold() in texto_completo.casefold()
-                certificado_correto = (
-                    not common_name or common_name.casefold() in texto_completo.casefold()
-                )
-                if not portal_correto or not certificado_correto:
-                    if (
-                        not controles
-                        and normalizar_cabecalho(janela.window_text())
-                        in {"seguranca do windows", "windows security"}
-                        and janela.class_name() == "Credential Dialog Xaml Host"
-                    ):
-                        candidatos = {
-                            j.handle for j in janelas
-                            if normalizar_cabecalho(j.window_text())
-                            in {"seguranca do windows", "windows security"}
-                            and j.class_name() == "Credential Dialog Xaml Host"
-                        }
-                        if len(candidatos) == 1:
-                            _ativar_janela_certificado(janela)
-                            _clicar_ok_com_mouse(janela)
-                            if janela.wait_not("visible", timeout=2):
-                                return True
-                    continue
-                _ativar_janela_certificado(janela)
-                if portal_correto and certificado_correto:
-                    if common_name:
-                        alvo = next(
-                            c
-                            for c in controles
-                            if common_name.casefold() in c.window_text().casefold()
-                        )
-                        selecionavel = alvo
-                        for _ in range(4):
-                            if selecionavel.element_info.control_type in {
-                                "ListItem",
-                                "DataItem",
-                            }:
-                                break
-                            pai = selecionavel.parent()
-                            if pai == selecionavel:
-                                break
-                            selecionavel = pai
-                        selecionavel.click_input()
-
-                    botao = janela.child_window(title="OK", control_type="Button")
-                    if botao.exists(timeout=0.2) and botao.is_enabled():
-                        _clicar_ok_com_mouse(janela, botao)
-                    else:
-                        _clicar_ok_com_mouse(janela)
-                    if janela.wait_not("visible", timeout=2):
-                        return True
-            except Exception as exc:
-                mensagem = f"falha ao ativar/confirmar o diálogo do certificado: {exc}"
-                if avisos is not None and mensagem not in avisos:
-                    avisos.append(mensagem)
-                continue
-
-        parar.wait(0.2)
-    if avisos is not None and not parar.is_set():
-        avisos.append(
-            "O confirmador não conseguiu confirmar a janela do certificado. "
-            "Verifique se o servidor e o Chrome estão na mesma sessão do Windows."
-        )
-    return False
-
-
 class ClienteSvrs:
+    PORTA_PADRAO = 9555
+
     def __init__(
         self,
-        diretorio_ou_pfx: Path | str | None = None,
-        senha: str | None = None,
-        diretorio_download: Path | None = None,
+        diretorio_download: Path,
         timeout: float = 60.0,
         tentativas: int = 3,
         reiniciar_navegador: bool = False,
-        common_name: str | None = None,
-        certificado_pfx: Path | None = None,
     ):
-        if diretorio_download is not None:
-            caminho_dir = Path(diretorio_download)
-            pfx = certificado_pfx or (Path(diretorio_ou_pfx) if diretorio_ou_pfx and Path(diretorio_ou_pfx).is_file() else None)
-        elif diretorio_ou_pfx is not None:
-            candidato = Path(diretorio_ou_pfx)
-            if candidato.is_file():
-                pfx = candidato
-                caminho_dir = Path(diretorio_download or "downloads")
-            else:
-                pfx = certificado_pfx
-                caminho_dir = candidato
-        else:
-            pfx = certificado_pfx
-            caminho_dir = Path("downloads")
-
         self.timeout = timeout
         self.tentativas = tentativas
         self.reiniciar_navegador = reiniciar_navegador
         self.manter_sessao = not reiniciar_navegador
-        self._certificado: CertificadoTemporarioWindows | None = None
-        self._politica: PoliticaCertificadoNavegador | None = None
         self.browser = None
         self.page = None
         self._aba_base = None
@@ -756,29 +211,13 @@ class ClienteSvrs:
         self._cookies_sessao: list[dict] = []
         self._perfil = Path(tempfile.gettempdir()) / "DrissionPage" / "userData" / str(self.PORTA_PADRAO)
         try:
-            if pfx is not None and pfx.is_file():
-                self._certificado = CertificadoTemporarioWindows(pfx, senha or "")
-                self._common_name = self._certificado.common_name
-            else:
-                self._certificado = None
-                self._common_name = common_name or ""
-
-            navegador, tipo = _localizar_navegador()
-            if self._common_name:
-                self._politica, aviso = _configurar_politica_certificado(
-                    tipo, self._common_name
-                )
-                if aviso:
-                    self.avisos.append(aviso)
-            caminho_dir.mkdir(parents=True, exist_ok=True)
-            self._navegador = navegador
-            self._diretorio_download = caminho_dir.resolve()
+            self._navegador = _localizar_navegador()
+            diretorio_download.mkdir(parents=True, exist_ok=True)
+            self._diretorio_download = diretorio_download.resolve()
             self._abrir_navegador()
         except Exception:
             self.close()
             raise
-
-    PORTA_PADRAO = 9555
 
     def _abrir_navegador(self) -> None:
         if self.browser is not None and self.page is not None:
@@ -838,31 +277,14 @@ class ClienteSvrs:
                 self.page = None
 
     def close(self) -> None:
-        if getattr(self, "renovar_aba", False):
+        if self.renovar_aba:
             self._fechar_aba_consulta()
-        if not getattr(self, "manter_sessao", False):
-            self._fechar_navegador()
-        else:
+        if self.manter_sessao:
+            # O navegador continua aberto na porta padrão para reaproveitar a autenticação.
             self.browser = None
             self.page = None
-        if self._politica is not None:
-            try:
-                self._politica.close()
-            except OSError as exc:
-                self.avisos.append(
-                    f"não foi possível restaurar a política do navegador: {exc}"
-                )
-            finally:
-                self._politica = None
-        if self._certificado is not None:
-            try:
-                self._certificado.close()
-            except (OSError, DownloadError) as exc:
-                self.avisos.append(
-                    f"não foi possível remover o certificado temporário: {exc}"
-                )
-            finally:
-                self._certificado = None
+        else:
+            self._fechar_navegador()
 
     def _mensagem_pagina(self) -> str:
         for seletor in (
@@ -911,7 +333,11 @@ class ClienteSvrs:
             raise DownloadError("campo da chave não encontrado: " + self._mensagem_pagina())
         campo.input(nota.chave, clear=True)
 
+        # Procura o botão pelo texto; a posição no formulário fica como alternativa.
         botao_consultar = self.page.ele(
+            'xpath://*[@id="frmDownloadXmlDfe"]//button[contains(normalize-space(.), "Consultar")]',
+            timeout=2,
+        ) or self.page.ele(
             'xpath://*[@id="frmDownloadXmlDfe"]/button[1]', timeout=self.timeout
         )
         if not botao_consultar:
@@ -974,96 +400,62 @@ def salvar_atomico(destino: Path, conteudo: bytes) -> None:
     temporario.replace(destino)
 
 
-def agrupar_solicitacoes(
-    solicitacoes: Iterable[Solicitacao],
-    certificados: dict[str, Path],
-    cnpj_padrao: str | None = None,
-) -> dict[str, list[Nota]]:
-    solicitacoes = list(solicitacoes)
-    if cnpj_padrao is not None and not re.fullmatch(r"\d{14}", cnpj_padrao):
-        raise ValueError("o CNPJ padrão deve conter exatamente 14 dígitos")
-    if cnpj_padrao is None and len(certificados) == 1:
-        cnpj_padrao = next(iter(certificados))
-
-    def resolver_cnpj(solicitacao: Solicitacao) -> str | None:
-        if solicitacao.certificado_cnpj:
-            return solicitacao.certificado_cnpj
-        if cnpj_padrao:
-            return cnpj_padrao
-        if solicitacao.nota.cnpj in certificados:
-            return solicitacao.nota.cnpj
-        return None
-
-    sem_associacao = [s.nota.chave for s in solicitacoes if resolver_cnpj(s) is None]
-    if sem_associacao:
-        raise ValueError(
-            "há vários certificados e chaves sem associação; use uma coluna "
-            "'CNPJ certificado' ou selecione um único certificado"
-        )
-
-    por_cnpj: dict[str, list[Nota]] = {}
-    for solicitacao in solicitacoes:
-        cnpj = resolver_cnpj(solicitacao)
-        assert cnpj is not None
-        por_cnpj.setdefault(cnpj, []).append(solicitacao.nota)
-    return por_cnpj
-
-
 def executar(args: argparse.Namespace) -> int:
-    solicitacoes, chaves_invalidas = carregar_chaves(args.chaves)
+    notas, chaves_invalidas = carregar_chaves(args.chaves)
     args.saida.mkdir(parents=True, exist_ok=True)
 
     for erro in chaves_invalidas:
         print(f"[INVÁLIDA] {erro}", file=sys.stderr)
 
-    notas = [s.nota for s in solicitacoes]
     if not notas:
         print("Nenhuma chave válida para baixar.", file=sys.stderr)
         return 1
 
     sucesso = 0
     falhas = len(chaves_invalidas)
-    bloqueado_por_ip = False
     cliente = None
     avisos_registrados = 0
-    try:
-        cliente = ClienteSvrs(
-            diretorio_download=args.saida / ".downloads",
-            timeout=args.timeout,
-            tentativas=args.tentativas,
-            reiniciar_navegador=getattr(args, "reiniciar_navegador", False),
-        )
-        for aviso in cliente.avisos:
-            print(f"[AVISO] {aviso}", file=sys.stderr)
-        avisos_registrados = len(cliente.avisos)
-        for indice, nota in enumerate(notas):
-            destino = args.saida / f"{nota.chave}-procNFe.xml"
-            if destino.exists() and not args.sobrescrever:
-                print(f"[EXISTE] {destino.name}")
-                sucesso += 1
-                continue
-            try:
-                conteudo = cliente.baixar(nota)
-                salvar_atomico(destino, conteudo)
-                print(f"[OK] {destino.name}")
-                sucesso += 1
-            except BloqueioIpError as exc:
-                falhas += len(notas) - indice
-                bloqueado_por_ip = True
-                print(f"[BLOQUEIO] {nota.chave}: {exc}", file=sys.stderr)
-                break
-            except DownloadError as exc:
-                falhas += 1
-                print(f"[ERRO] {nota.chave}: {exc}", file=sys.stderr)
-            time.sleep(args.intervalo)
-    except (ValueError, DownloadError) as exc:
-        falhas += len(notas)
-        print(f"[ERRO] {exc}", file=sys.stderr)
-    finally:
-        if cliente is not None:
-            cliente.close()
-            for aviso in cliente.avisos[avisos_registrados:]:
+    with tempfile.TemporaryDirectory(
+        prefix="nfce-downloads-", ignore_cleanup_errors=True
+    ) as downloads:
+        try:
+            cliente = ClienteSvrs(
+                diretorio_download=Path(downloads),
+                timeout=args.timeout,
+                tentativas=args.tentativas,
+                reiniciar_navegador=getattr(args, "reiniciar_navegador", False),
+            )
+            for aviso in cliente.avisos:
                 print(f"[AVISO] {aviso}", file=sys.stderr)
+            avisos_registrados = len(cliente.avisos)
+            for indice, nota in enumerate(notas):
+                destino = args.saida / f"{nota.chave}-procNFe.xml"
+                if destino.exists() and not args.sobrescrever:
+                    print(f"[EXISTE] {destino.name}")
+                    sucesso += 1
+                    continue
+                try:
+                    conteudo = cliente.baixar(nota)
+                    salvar_atomico(destino, conteudo)
+                    print(f"[OK] {destino.name}")
+                    sucesso += 1
+                except BloqueioIpError as exc:
+                    falhas += len(notas) - indice
+                    print(f"[BLOQUEIO] {nota.chave}: {exc}", file=sys.stderr)
+                    break
+                except DownloadError as exc:
+                    falhas += 1
+                    print(f"[ERRO] {nota.chave}: {exc}", file=sys.stderr)
+                if indice < len(notas) - 1:
+                    time.sleep(args.intervalo)
+        except (ValueError, DownloadError) as exc:
+            falhas = len(chaves_invalidas) + len(notas) - sucesso
+            print(f"[ERRO] {exc}", file=sys.stderr)
+        finally:
+            if cliente is not None:
+                cliente.close()
+                for aviso in cliente.avisos[avisos_registrados:]:
+                    print(f"[AVISO] {aviso}", file=sys.stderr)
 
     print(f"Resumo: {sucesso} concluída(s), {falhas} falha(s).")
     return 0 if falhas == 0 else 1
@@ -1100,7 +492,6 @@ def main(argv: Iterable[str] | None = None) -> int:
         return executar(args)
     except (OSError, ValueError) as exc:
         print(f"Erro: {exc}", file=sys.stderr)
-        return 2
         return 2
 
 

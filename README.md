@@ -1,19 +1,18 @@
 # Download em lote de XMLs NFC-e (modelo 65)
 
-Automação RPA para baixar XMLs pelo portal SVRS usando certificados digitais A1
-(`.pfx`/`.p12`). O DrissionPage controla um Chrome ou Edge real, preenche a chave,
-clica em **Consultar** e depois em **Exportar**.
+Automação RPA para baixar XMLs de NFC-e pelo portal SVRS usando o certificado digital A1 já
+instalado no Windows. O DrissionPage controla um Chrome ou Edge real, preenche a chave, clica em
+**Consultar** e depois em **Exportar**. Cada XML é validado (estrutura e chave) antes de ser salvo.
 
-O processo do Chrome permanece aberto (porta 9555). Cada consulta usa uma nova aba no mesmo
-contexto; a aba é fechada após o download ou a falha. Uma aba-base mantém o navegador ativo.
-Se solicitado, confirme o certificado na primeira consulta para reutilizar a autenticação
-durante as próximas consultas do processo.
-Os cookies do domínio SVRS são preservados em memória entre as consultas. O perfil contém
-os dados de navegação já utilizados pela automação; não é o perfil pessoal padrão do Chrome.
-A confirmação do certificado TLS depende do Windows/Chrome e pode ser solicitada novamente,
-mesmo mantendo os cookies. Reiniciar o navegador não remove bloqueios por IP do portal.
-A navegação acessa o site diretamente usando o certificado já instalado no Windows.
-O processamento não executa cliques, teclas ou calibração na janela de autenticação.
+## Requisitos
+
+- Windows com Python 3.12 ou superior e [uv](https://docs.astral.sh/uv/);
+- Google Chrome ou Microsoft Edge instalado;
+- certificado A1 instalado no repositório pessoal do Windows (`Cert:\CurrentUser\My`), com chave
+  privada, pertencente ao emitente, destinatário ou participante autorizado das notas;
+- chaves de acesso de NFC-e válidas (44 dígitos, modelo 65).
+
+Certificados A3 (token/cartão) não foram testados.
 
 ## Interface web local
 
@@ -22,96 +21,65 @@ uv sync
 uv run python .\server.py
 ```
 
-O navegador abrirá automaticamente. A aplicação procura uma porta livre entre `8560` e `8579`,
-evitando conflito com instâncias anteriores. Selecione a planilha e os certificados, execute a
-análise, informe as senhas e inicie os downloads. Ao final, use **Baixar ZIP** para salvar os XMLs.
-A aplicação escuta apenas no computador local; certificados e senhas não são enviados a serviços
-de terceiros nem gravados permanentemente.
+O navegador abre automaticamente. A aplicação procura uma porta livre entre `8560` e `8579` e
+escuta apenas em `127.0.0.1`. Selecione a planilha, clique em **Analisar planilha**, ajuste o
+intervalo e as tentativas e clique em **Iniciar downloads**. Ao final, use **Baixar ZIP**.
 
-## Requisitos
+Somente um processamento é executado por vez. Processamentos finalizados são descartados ao
+analisar uma nova planilha ou após 1 hora sem uso.
 
-- Python 3.12 ou superior;
-- Google Chrome ou Microsoft Edge instalado;
-- certificados A1 válidos e suas senhas;
-- CNPJ do emitente/participante autorizado no nome de cada certificado;
-- chaves de acesso de NFC-e válidas (44 dígitos, modelo 65).
-
-O programa identifica os certificados pelos 14 dígitos do CNPJ presentes no nome do arquivo
-PFX/P12. O certificado deve pertencer ao emitente, destinatário ou participante autorizado.
-
-## Preparação
+## Linha de comando
 
 ```powershell
-uv sync
+uv run python .\main.py --chaves ".\WIND AUSENTES FISCAL 27.10.xlsx" --saida .\xml
 ```
 
-A automação aceita diretamente uma planilha `.xlsx`. Ela percorre todas as abas e lê a coluna
-`Chave fiscal`, que deve estar no cabeçalho da primeira linha:
-
-```powershell
-uv run python .\main.py --chaves ".\WIND AUSENTES FISCAL 27.10.xlsx" `
-  --certificados "C:\caminho\certificados" --saida .\xml
-```
-
-Quando o CNPJ emitente da chave corresponde exatamente ao CNPJ de um certificado, esse
-certificado é selecionado automaticamente. A planilha original não é modificada.
-
-Também é possível usar um arquivo `chaves.txt` com uma chave por linha. Com vários certificados
-sem correspondência pelo emitente, use `chaves.csv` e associe explicitamente cada chave ao CNPJ:
+Opções:
 
 ```text
-chave;cnpj_certificado
-43261011111111000111650010000000011234567890;27794852000154
-43261022222222000122650010000000021234567890;27794852000154
+--saida PASTA            pasta onde os XMLs são salvos (padrão: xml)
+--intervalo 15           segundos entre consultas, mínimo 5, para reduzir bloqueios do portal
+--tentativas 3           tentativas por chave em erros temporários
+--timeout 60             timeout das operações no portal, em segundos
+--sobrescrever           substitui XMLs já existentes (por padrão eles são mantidos)
+--reiniciar-navegador    fecha e reabre o navegador a cada consulta
 ```
 
-O programa extrai sequências isoladas de 44 e 14 dígitos e ignora chaves duplicadas. O CNPJ que
-faz parte da chave é o do emitente e, por isso, não é usado para escolher automaticamente o
-certificado do destinatário.
+O código de saída é `0` quando todas as chaves foram concluídas e `1` quando houve falha.
 
-Mantenha os certificados em uma pasta, por exemplo:
+## Arquivo de chaves
 
-```text
-certificados/
-  EMPRESA_A_12345678000190.pfx
-  EMPRESA_B_98765432000110.pfx
-```
+- **XLSX:** todas as abas são lidas; a coluna `Chave fiscal` deve estar no cabeçalho da primeira
+  linha (maiúsculas e acentos são ignorados).
+- **TXT/CSV:** qualquer sequência isolada de 44 dígitos é tratada como chave; as demais colunas
+  são ignoradas.
 
-## Execução
+Chaves duplicadas são ignoradas e chaves inválidas (tamanho, modelo ou dígito verificador) são
+listadas como erro sem interromper o lote. A planilha original não é modificada.
+
+## Funcionamento do navegador
+
+- O navegador usa um perfil próprio da automação (não o perfil pessoal) e permanece aberto na
+  porta `9555` entre execuções, para reaproveitar a autenticação com o certificado.
+- Cada consulta usa uma nova aba, fechada após o download ou a falha.
+- Na primeira consulta o Windows/Chrome pode pedir a confirmação do certificado; confirme
+  manualmente. A automação não clica nem digita na janela de autenticação.
+- Se o portal responder "IP não autorizado devido múltiplas consultas", o lote é interrompido para
+  não prolongar o bloqueio. Reiniciar o navegador não remove esse bloqueio.
+
+## Testes
 
 ```powershell
-uv run python .\main.py --chaves .\chaves.txt --certificados "C:\caminho\certificados" --saida .\xml
-```
-
-Para processar um arquivo inteiro com um certificado específico, dispense a segunda coluna:
-
-```powershell
-uv run python .\main.py --chaves .\chaves.txt --certificados "C:\caminho\certificados" `
-  --cnpj-certificado 27794852000154 --saida .\xml
-```
-
-A senha de cada certificado necessário é solicitada no terminal, sem ser exibida ou gravada.
-Por segurança, o programa nunca aceita senha na linha de comando. Os XMLs são validados antes
-de serem salvos e arquivos existentes não são sobrescritos por padrão.
-
-Opções úteis:
-
-```text
---intervalo 15      espera mínima entre consultas para reduzir bloqueios do portal
---tentativas 3      novas tentativas em erros temporários
---timeout 60        timeout de leitura do portal
---sobrescrever      substitui XMLs já existentes
+uv run python -m unittest discover -s tests
 ```
 
 ## Segurança e limitações
 
-- Nunca copie certificados para o repositório. As extensões estão bloqueadas no `.gitignore`.
-- Planilhas fiscais `.xlsx`/`.xls` também são ignoradas para evitar versionamento de dados fiscais.
-- O certificado é importado temporariamente no repositório pessoal do Windows e removido ao
-  fechar o navegador. Se ele já estiver instalado com chave privada, não é alterado.
-- Uma política temporária do Chrome/Edge seleciona somente o certificado correspondente para o
-  domínio `dfe-portal.svrs.rs.gov.br`; o valor anterior é restaurado ao final.
-- O portal somente entrega documentos autorizados para o titular do certificado.
-- A automação usa o navegador real para executar o JavaScript do portal; alterações nos IDs dos
-  elementos podem exigir atualização.
-- Certificados A3 (token/cartão) não são suportados.
+- Nunca copie certificados para o repositório; `.pfx`, `.p12` e `.pem` estão no `.gitignore`.
+- Planilhas (`.xlsx`/`.xls`), listas de chaves e a pasta `xml/` também são ignoradas, para evitar
+  versionar dados fiscais.
+- Os arquivos enviados à interface web ficam em pastas temporárias e são apagados ao descartar o
+  processamento ou encerrar o servidor.
+- O portal só entrega documentos autorizados para o titular do certificado.
+- Mudanças nos elementos da página do portal (`#ChaveAcessoDfe`, botão **Consultar**,
+  `#btnExportar`) podem exigir atualização da automação.

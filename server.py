@@ -3,6 +3,7 @@ from __future__ import annotations
 import socket
 import tempfile
 import threading
+import time
 import uuid
 import webbrowser
 import zipfile
@@ -21,13 +22,8 @@ from main import (
     BloqueioIpError,
     ClienteSvrs,
     DownloadError,
-    InfoCertificado,
     Nota,
-    agrupar_solicitacoes,
     carregar_chaves,
-    indexar_certificados,
-    listar_certificados_windows,
-    resolver_certificados,
     salvar_atomico,
 )
 
@@ -35,7 +31,7 @@ from main import (
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 MAX_PLANILHA_BYTES = 20 * 1024 * 1024
-MAX_CERTIFICADO_BYTES = 2 * 1024 * 1024
+JOB_TTL_SEGUNDOS = 60 * 60
 
 
 @dataclass
@@ -50,6 +46,7 @@ class Job:
     falhas: int = 0
     atual: str | None = None
     zip_path: Path | None = None
+    atualizado_em: float = field(default_factory=time.monotonic)
     logs: deque[dict[str, str]] = field(default_factory=lambda: deque(maxlen=100))
     cancelar: threading.Event = field(default_factory=threading.Event)
     lock: threading.RLock = field(default_factory=threading.RLock)
@@ -103,6 +100,19 @@ async def _salvar_upload(upload: UploadFile, destino: Path, limite: int) -> None
     destino.write_bytes(conteudo)
 
 
+def _remover_jobs_expirados() -> None:
+    limite = time.monotonic() - JOB_TTL_SEGUNDOS
+    with jobs_lock:
+        expirados = [
+            job for job in jobs.values()
+            if job.status != "running" and job.atualizado_em < limite
+        ]
+        for job in expirados:
+            del jobs[job.id]
+    for job in expirados:
+        job.cleanup()
+
+
 def _obter_job(job_id: str) -> Job:
     with jobs_lock:
         job = jobs.get(job_id)
@@ -136,13 +146,13 @@ async def analisar(planilha: UploadFile = File(...)) -> dict:
     if extensao not in {".xlsx", ".csv", ".txt"}:
         raise HTTPException(400, "A planilha deve ser XLSX, CSV ou TXT")
 
+    _remover_jobs_expirados()
     temporario = tempfile.TemporaryDirectory(prefix="nfce-web-")
     raiz = Path(temporario.name)
     try:
         caminho_planilha = raiz / f"planilha{extensao}"
         await _salvar_upload(planilha, caminho_planilha, MAX_PLANILHA_BYTES)
-        solicitacoes, invalidas = carregar_chaves(caminho_planilha)
-        notas = [s.nota for s in solicitacoes]
+        notas, invalidas = carregar_chaves(caminho_planilha)
         if not notas:
             raise ValueError("Nenhuma chave válida de NFC-e encontrada na planilha")
 
@@ -169,9 +179,11 @@ async def analisar(planilha: UploadFile = File(...)) -> dict:
 @app.post("/api/jobs/{job_id}/iniciar", status_code=202)
 def iniciar(job_id: str, request: StartRequest) -> dict:
     job = _obter_job(job_id)
-    with job.lock:
+    with jobs_lock, job.lock:
         if job.status == "running":
             raise HTTPException(409, "O processamento já está em execução")
+        if any(outro.status == "running" for outro in jobs.values()):
+            raise HTTPException(409, "Outro processamento já está em execução")
         job.status = "running"
         job.concluidas = 0
         job.falhas = 0
@@ -235,12 +247,13 @@ def _executar_job(job: Job, intervalo: float, tentativas: int) -> None:
                 with job.lock:
                     job.falhas += 1
                 job.log("erro", f"{nota.chave}: {exc}")
-            if job.cancelar.wait(intervalo):
+            if indice < len(job.notas) - 1 and job.cancelar.wait(intervalo):
                 break
     except (ValueError, DownloadError) as exc:
-        with job.lock:
-            job.falhas += len(job.notas)
         job.log("erro", f"Navegador: {exc}")
+        with job.lock:
+            job.falhas = job.total - job.concluidas
+            job.status = "failed"
     except Exception as exc:
         job.log("erro", f"Erro inesperado: {exc}")
         with job.lock:
@@ -265,6 +278,7 @@ def _executar_job(job: Job, intervalo: float, tentativas: int) -> None:
             job.zip_path = zip_path
     with job.lock:
         job.atual = None
+        job.atualizado_em = time.monotonic()
         if job.cancelar.is_set():
             job.status = "cancelled"
         elif bloqueado_por_ip:
