@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download de XMLs NFC-e</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-mark" aria-hidden="true">NF</div>
+    <div>
+      <h1>Download de XMLs NFC-e</h1>
+      <p>Portal SVRS · Certificado A1 · Processamento local</p>
+    </div>
+    <span class="local-badge">● Dados locais</span>
+  </header>
+
+  <main class="page-shell">
+    <section class="upload-single" aria-label="Arquivo de entrada">
+      <article class="card upload-card">
+        <div class="step-heading"><span>1</span><div><h2>Planilha de chaves</h2><p>Selecione o arquivo XLSX, CSV ou TXT com as chaves de acesso da NFC-e.</p></div></div>
+        <label class="file-drop">
+          <input id="planilha" type="file" accept=".xlsx,.csv,.txt">
+          <strong>Selecionar planilha</strong>
+          <small id="planilhaNome">Nenhum arquivo selecionado</small>
+        </label>
+      </article>
+    </section>
+
+    <div class="analysis-bar">
+      <p id="analiseStatus">Selecione a planilha para começar.</p>
+      <button id="analisar" class="button primary" disabled>Analisar planilha</button>
+    </div>
+
+    <section id="processamento" class="card hidden">
+      <div class="processing-head">
+        <div><h2>Processamento</h2><p id="processamentoStatus">Pronto para iniciar</p></div>
+        <div class="settings">
+          <label>Intervalo (s)<input id="intervalo" type="number" min="5" max="300" step="1" value="15"></label>
+          <label>Tentativas<input id="tentativas" type="number" min="1" max="10" value="3"></label>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="iniciar" class="button primary">Iniciar downloads</button>
+        <button id="cancelar" class="button danger" disabled>Cancelar</button>
+        <a id="baixarZip" class="button download hidden" href="#">Baixar ZIP</a>
+      </div>
+
+      <div class="kpis">
+        <div><small>CHAVES</small><strong id="total">0</strong></div>
+        <div class="success"><small>CONCLUÍDAS</small><strong id="concluidas">0</strong></div>
+        <div class="error"><small>ERROS</small><strong id="falhas">0</strong></div>
+      </div>
+      <progress id="progresso" max="100" value="0"></progress>
+
+      <div class="log-panel">
+        <h3>Últimos resultados</h3>
+        <ul id="logs"><li class="info">Aguardando início.</li></ul>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" role="alert" aria-live="assertive"></div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

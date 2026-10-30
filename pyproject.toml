@@ -1,0 +1,22 @@
+[project]
+name = "nfe-modelo65"
+version = "0.1.0"
+description = "Download em lote de XMLs NFC-e no portal SVRS com certificado A1"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=46.0.3",
+    "drissionpage>=4.1.1.4",
+    "fastapi>=0.162.0",
+    "openpyxl>=3.1.5",
+    "pyautogui>=0.9.54",
+    "python-multipart>=0.0.32",
+    "pywinauto>=0.6.9",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.16.0",
+]
+

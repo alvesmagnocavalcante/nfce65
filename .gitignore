@@ -1,0 +1,25 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+.local/
+
+# Certificados e documentos fiscais
+*.pfx
+*.p12
+*.pem
+xml/
+chaves*.txt
+chaves*.csv
+*.xlsx
+*.xls
+
+# Ferramentas locais
+.uv-cache/
+.flet/
