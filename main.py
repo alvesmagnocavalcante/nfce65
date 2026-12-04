@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -250,8 +248,6 @@ class ClienteSvrs:
             base=self.timeout, page_load=self.timeout, script=self.timeout
         )
         opcoes.set_argument("--disable-notifications")
-        if sys.platform.startswith("linux"):
-            opcoes.set_argument("--force-renderer-accessibility")
         try:
             self.browser = Chromium(opcoes)
         except Exception as exc:
@@ -276,50 +272,6 @@ class ClienteSvrs:
                 self.avisos.append(f"não foi possível fechar a aba da consulta: {exc}")
             finally:
                 self.page = self._aba_base
-
-    def _iniciar_monitor_certificado(self) -> subprocess.Popen[str] | None:
-        if not sys.platform.startswith("linux"):
-            return None
-        pid = self.browser.process_id
-        if not pid:
-            self.avisos.append("PID do Chromium indisponível; confirme o certificado manualmente.")
-            return None
-        if not shutil.which("xdotool"):
-            self.avisos.append("xdotool ausente no Webtop; confirme o certificado manualmente.")
-            return None
-        python = os.environ.get("NFE_CERT_PYTHON") or (
-            "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
-        )
-        try:
-            return subprocess.Popen(
-                [python, str(Path(__file__).with_name("certificado_linux.py")),
-                 "--pid", str(pid), "--monitor", "--timeout", str(self.timeout + 10)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-        except OSError as exc:
-            self.avisos.append(f"Monitor do certificado não iniciou: {exc}")
-            return None
-
-    def _parar_monitor_certificado(self, monitor: subprocess.Popen[str] | None) -> None:
-        if monitor is None:
-            return
-        if monitor.poll() is None:
-            monitor.terminate()
-        try:
-            saida, erros = monitor.communicate(timeout=3)
-        except subprocess.TimeoutExpired:
-            monitor.kill()
-            saida, erros = monitor.communicate()
-        for linha in saida.splitlines():
-            try:
-                if json.loads(linha).get("confirmou"):
-                    self.avisos.append("Seletor de certificado SVRS confirmado no Chromium.")
-            except (ValueError, AttributeError):
-                continue
-        if monitor.returncode not in (0, -15):
-            self.avisos.append(
-                f"Monitor do certificado falhou: {erros.strip()[-300:] or monitor.returncode}"
-            )
 
     def _fechar_navegador(self) -> None:
         if self.browser is not None:
@@ -438,11 +390,7 @@ class ClienteSvrs:
                     self._abrir_navegador()
                 if renovar_aba:
                     self._abrir_aba_consulta()
-                monitor = self._iniciar_monitor_certificado()
-                try:
-                    return self._baixar_uma_vez(nota)
-                finally:
-                    self._parar_monitor_certificado(monitor)
+                return self._baixar_uma_vez(nota)
             except BloqueioIpError:
                 raise
             except Exception as exc:

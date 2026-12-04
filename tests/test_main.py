@@ -111,31 +111,6 @@ class ExecutarTests(unittest.TestCase):
 
 
 class XmlTests(unittest.TestCase):
-    def test_monitora_seletor_antes_da_navegacao_e_encerra_em_falha(self):
-        cliente = object.__new__(ClienteSvrs)
-        cliente.tentativas = 1
-        cliente.reiniciar_navegador = False
-        cliente.renovar_aba = False
-        cliente.page = object()
-        eventos = []
-        monitor = object()
-
-        def iniciar_monitor():
-            eventos.append("iniciar")
-            return monitor
-
-        def falhar_navegacao(_):
-            eventos.append("navegar")
-            raise DownloadError("falha")
-
-        cliente._iniciar_monitor_certificado = iniciar_monitor
-        cliente._baixar_uma_vez = falhar_navegacao
-        cliente._parar_monitor_certificado = lambda processo: eventos.append(("parar", processo))
-
-        with self.assertRaisesRegex(DownloadError, "falha"):
-            cliente.baixar(validar_chave(montar_chave("12345678000190")))
-        self.assertEqual(["iniciar", "navegar", ("parar", monitor)], eventos)
-
     def test_localiza_chromium_em_caminho_configurado(self):
         with tempfile.TemporaryDirectory() as diretorio:
             navegador = Path(diretorio) / "chrome.exe"
