@@ -33,6 +33,9 @@ após atualizar o código no Webtop.
 
 O certificado precisa estar disponível ao Chromium dentro do Webtop; o repositório de
 certificados do Windows não é compartilhado com o contêiner.
+Para confirmar o seletor do certificado no Webtop, instale `xdotool`, `python3-gi` e a biblioteca
+GI do AT-SPI no sistema. O monitor só envia `Tab` três vezes e `Enter` quando identifica o
+diálogo de certificado do portal SVRS no processo Chromium e encontra uma única opção.
 
 Somente um processamento é executado por vez. Processamentos finalizados são descartados ao
 analisar uma nova planilha ou após 1 hora sem uso.
@@ -71,8 +74,8 @@ listadas como erro sem interromper o lote. A planilha original não é modificad
 - O navegador usa um perfil próprio da automação (não o perfil pessoal) e permanece aberto na
   porta `9555` entre execuções, para reaproveitar a autenticação com o certificado.
 - Cada consulta usa uma nova aba, fechada após o download ou a falha.
-- Na primeira consulta o Windows/Chrome pode pedir a confirmação do certificado; confirme
-  manualmente. A automação não clica nem digita na janela de autenticação.
+- No Windows, confirme o certificado manualmente quando solicitado. No Webtop, o monitor tenta
+  confirmá-lo automaticamente; quando houver mais de uma opção, faça a seleção manualmente.
 - Se o portal responder "IP não autorizado devido múltiplas consultas", o lote é interrompido para
   não prolongar o bloqueio. Reiniciar o navegador não remove esse bloqueio.
 

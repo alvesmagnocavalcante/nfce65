@@ -216,7 +216,7 @@ def _executar_job(job: Job, intervalo: float, tentativas: int) -> None:
             tentativas=tentativas,
             reiniciar_navegador=False,
         )
-        job.log("info", "Navegador mantido aberto; cada consulta usa uma nova aba. Confirme o certificado na primeira consulta, se solicitado.")
+        job.log("info", "Navegador mantido aberto; cada consulta usa uma nova aba. No Webtop, o monitor tenta confirmar o seletor SVRS quando há um único certificado.")
         for aviso in cliente.avisos:
             job.log("info", aviso)
         avisos_registrados = len(cliente.avisos)
@@ -247,6 +247,10 @@ def _executar_job(job: Job, intervalo: float, tentativas: int) -> None:
                 with job.lock:
                     job.falhas += 1
                 job.log("erro", f"{nota.chave}: {exc}")
+            finally:
+                for aviso in cliente.avisos[avisos_registrados:]:
+                    job.log("info", aviso)
+                avisos_registrados = len(cliente.avisos)
             if indice < len(job.notas) - 1 and job.cancelar.wait(intervalo):
                 break
     except (ValueError, DownloadError) as exc:
