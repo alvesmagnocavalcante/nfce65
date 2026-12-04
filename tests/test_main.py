@@ -118,6 +118,23 @@ class XmlTests(unittest.TestCase):
             with patch.dict("main.os.environ", {"NFE_BROWSER_PATH": str(navegador)}):
                 self.assertEqual(navegador, _localizar_navegador())
 
+    def test_localiza_chromium_no_path_linux(self):
+        with tempfile.TemporaryDirectory() as diretorio:
+            navegador = Path(diretorio) / "chromium"
+            navegador.touch()
+            with patch.dict("main.os.environ", {}, clear=True), patch(
+                "main.shutil.which",
+                side_effect=lambda nome: str(navegador) if nome == "chromium" else None,
+            ):
+                self.assertEqual(navegador, _localizar_navegador())
+
+    def test_localiza_chromium_do_webtop_sem_path(self):
+        with patch.dict("main.os.environ", {}, clear=True), patch(
+            "main.Path.is_file", autospec=True,
+            side_effect=lambda caminho: caminho.as_posix().endswith("/usr/bin/chromium"),
+        ):
+            self.assertEqual(Path("/usr/bin/chromium"), _localizar_navegador())
+
     @patch("main.time.sleep")
     def test_renova_aba_em_retry_sem_encerrar_browser(self, _sleep):
         from main import DownloadError

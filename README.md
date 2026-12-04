@@ -28,6 +28,12 @@ intervalo e as tentativas e clique em **Iniciar downloads**. Ao final, use **Bai
 Se o Chromium estiver instalado em um caminho não usual, configure `NFE_BROWSER_PATH` com o
 caminho completo do executável antes de iniciar o servidor.
 
+No Webtop (Linux), o caminho `/usr/bin/chromium` é detectado automaticamente. Reinicie o servidor
+após atualizar o código no Webtop.
+
+O certificado precisa estar disponível ao Chromium dentro do Webtop; o repositório de
+certificados do Windows não é compartilhado com o contêiner.
+
 Somente um processamento é executado por vez. Processamentos finalizados são descartados ao
 analisar uma nova planilha ou após 1 hora sem uso.
 

@@ -175,6 +175,7 @@ def _localizar_navegador() -> Path:
         if not navegador.is_file():
             raise DownloadError(f"navegador não encontrado em NFE_BROWSER_PATH: {navegador}")
         return navegador
+    candidatos.extend((Path("/usr/bin/chromium"), Path("/usr/bin/chromium-browser")))
     for variavel, relativo in (
         ("PROGRAMFILES", "Chromium/Application/chrome.exe"),
         ("PROGRAMFILES(X86)", "Chromium/Application/chrome.exe"),
@@ -188,14 +189,20 @@ def _localizar_navegador() -> Path:
         base = os.environ.get(variavel)
         if base:
             candidatos.append(Path(base) / relativo)
-    for executavel in ("chromium.exe", "chrome.exe", "msedge.exe"):
+    for executavel in (
+        "chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
+        "microsoft-edge", "chromium.exe", "chrome.exe", "msedge.exe",
+    ):
         localizado = shutil.which(executavel)
         if localizado:
             candidatos.append(Path(localizado))
     for caminho in candidatos:
         if caminho.is_file():
             return caminho
-    raise DownloadError("Chromium, Google Chrome ou Microsoft Edge não encontrado")
+    raise DownloadError(
+        "Chromium, Google Chrome ou Microsoft Edge não encontrado; "
+        "configure NFE_BROWSER_PATH com o caminho do executável no ambiente do servidor"
+    )
 
 
 class ClienteSvrs:
