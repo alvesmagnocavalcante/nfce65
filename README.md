@@ -7,7 +7,7 @@ instalado no Windows. O DrissionPage controla um Chrome ou Edge real, preenche a
 ## Requisitos
 
 - Windows com Python 3.12 ou superior e [uv](https://docs.astral.sh/uv/);
-- Google Chrome ou Microsoft Edge instalado;
+- Chromium, Google Chrome ou Microsoft Edge instalado;
 - certificado A1 instalado no repositório pessoal do Windows (`Cert:\CurrentUser\My`), com chave
   privada, pertencente ao emitente, destinatário ou participante autorizado das notas;
 - chaves de acesso de NFC-e válidas (44 dígitos, modelo 65).
@@ -24,6 +24,9 @@ uv run python .\server.py
 O navegador abre automaticamente. A aplicação procura uma porta livre entre `8560` e `8579` e
 escuta apenas em `127.0.0.1`. Selecione a planilha, clique em **Analisar planilha**, ajuste o
 intervalo e as tentativas e clique em **Iniciar downloads**. Ao final, use **Baixar ZIP**.
+
+Se o Chromium estiver instalado em um caminho não usual, configure `NFE_BROWSER_PATH` com o
+caminho completo do executável antes de iniciar o servidor.
 
 Somente um processamento é executado por vez. Processamentos finalizados são descartados ao
 analisar uma nova planilha ou após 1 hora sem uso.

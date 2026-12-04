@@ -14,6 +14,7 @@ from main import (
     DOWNLOAD_URL,
     DownloadError,
     PORTAL_HOST,
+    _localizar_navegador,
     calcular_dv,
     carregar_chaves,
     executar,
@@ -110,6 +111,13 @@ class ExecutarTests(unittest.TestCase):
 
 
 class XmlTests(unittest.TestCase):
+    def test_localiza_chromium_em_caminho_configurado(self):
+        with tempfile.TemporaryDirectory() as diretorio:
+            navegador = Path(diretorio) / "chrome.exe"
+            navegador.touch()
+            with patch.dict("main.os.environ", {"NFE_BROWSER_PATH": str(navegador)}):
+                self.assertEqual(navegador, _localizar_navegador())
+
     @patch("main.time.sleep")
     def test_renova_aba_em_retry_sem_encerrar_browser(self, _sleep):
         from main import DownloadError
@@ -184,12 +192,21 @@ class XmlTests(unittest.TestCase):
                 def __init__(self, nome):
                     self.nome = nome
                     self.text = ""
+                    self.click = CliqueFalso(nome)
 
                 def input(self, valor, clear=False):
                     eventos.append(("input", self.nome, valor, clear))
 
-                def click(self):
+            class CliqueFalso:
+                def __init__(self, nome):
+                    self.nome = nome
+
+                def __call__(self):
                     eventos.append(("click", self.nome))
+
+                def to_download(self, timeout):
+                    eventos.append(("download", self.nome, timeout))
+                    return MissaoFalsa()
 
             class ConfiguracaoFalsa:
                 def download_file_name(self, nome):
@@ -234,7 +251,7 @@ class XmlTests(unittest.TestCase):
 
         self.assertIn(("input", "chave", chave, True), eventos)
         self.assertIn(("click", "consultar"), eventos)
-        self.assertIn(("click", "exportar"), eventos)
+        self.assertIn(("download", "exportar", 10), eventos)
 
     def test_cliente_reinicia_navegador_a_cada_download(self):
         chave = montar_chave("12345678000190")

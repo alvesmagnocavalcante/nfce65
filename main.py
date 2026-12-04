@@ -169,7 +169,16 @@ def validar_xml(conteudo: bytes, chave: str) -> None:
 
 def _localizar_navegador() -> Path:
     candidatos: list[Path] = []
+    caminho_configurado = os.environ.get("NFE_BROWSER_PATH")
+    if caminho_configurado:
+        navegador = Path(caminho_configurado).expanduser()
+        if not navegador.is_file():
+            raise DownloadError(f"navegador não encontrado em NFE_BROWSER_PATH: {navegador}")
+        return navegador
     for variavel, relativo in (
+        ("PROGRAMFILES", "Chromium/Application/chrome.exe"),
+        ("PROGRAMFILES(X86)", "Chromium/Application/chrome.exe"),
+        ("LOCALAPPDATA", "Chromium/Application/chrome.exe"),
         ("PROGRAMFILES", "Google/Chrome/Application/chrome.exe"),
         ("PROGRAMFILES(X86)", "Google/Chrome/Application/chrome.exe"),
         ("LOCALAPPDATA", "Google/Chrome/Application/chrome.exe"),
@@ -179,14 +188,14 @@ def _localizar_navegador() -> Path:
         base = os.environ.get(variavel)
         if base:
             candidatos.append(Path(base) / relativo)
-    for executavel in ("chrome.exe", "msedge.exe"):
+    for executavel in ("chromium.exe", "chrome.exe", "msedge.exe"):
         localizado = shutil.which(executavel)
         if localizado:
             candidatos.append(Path(localizado))
     for caminho in candidatos:
         if caminho.is_file():
             return caminho
-    raise DownloadError("Google Chrome ou Microsoft Edge não encontrado")
+    raise DownloadError("Chromium, Google Chrome ou Microsoft Edge não encontrado")
 
 
 class ClienteSvrs:
@@ -351,8 +360,7 @@ class ClienteSvrs:
             raise DownloadError("consulta recusada pelo portal: " + self._mensagem_pagina())
 
         self.page.set.download_file_name(f"{nota.chave}-procNFe.xml")
-        botao_exportar.click()
-        missao = self.page.wait.download_begin(timeout=self.timeout)
+        missao = botao_exportar.click.to_download(timeout=self.timeout)
         if not missao:
             raise DownloadError("o portal não iniciou o download do XML")
         if not self.page.wait.downloads_done(

@@ -216,7 +216,7 @@ def _executar_job(job: Job, intervalo: float, tentativas: int) -> None:
             tentativas=tentativas,
             reiniciar_navegador=False,
         )
-        job.log("info", "Chrome mantido aberto; cada consulta usa uma nova aba. Confirme o certificado na primeira consulta, se solicitado.")
+        job.log("info", "Navegador mantido aberto; cada consulta usa uma nova aba. Confirme o certificado na primeira consulta, se solicitado.")
         for aviso in cliente.avisos:
             job.log("info", aviso)
         avisos_registrados = len(cliente.avisos)
